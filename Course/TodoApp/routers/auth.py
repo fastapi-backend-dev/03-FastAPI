@@ -1,21 +1,35 @@
-from fastapi import APIRouter, status, Depends
+from fastapi import APIRouter, status, Depends, HTTPException
 from pydantic import BaseModel
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 from typing import Annotated
-from fastapi.security import OAuth2PasswordRequestForm
-from jose import jwt
+from fastapi.security import OAuth2PasswordRequestForm, OAuth2PasswordBearer
+from jose import jwt, JWTError
 from datetime import datetime, timedelta, timezone
 
 from models import Users
 from database import SessionLocal
 
-router = APIRouter()
+router = APIRouter(
+    prefix="/auth",
+    tags=["auth"]
+)
 
 SECREY_KEY = "dbd707c1f0fe5c5dd502d5804a8d69902b6beaf4ed3f0f92989ecaa95d3b498b"
 ALGORITH = "HS256"
 
 bycrpt_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+# OAuth2PasswordBearer is a class provided by FastAPI that implements the OAuth2 password flow.
+# It is used to extract the access token from the Authorization header of incoming requests.
+# The tokenUrl parameter specifies the URL where clients can obtain an access token by providing their username and password.
+# In this case, the tokenUrl is set to "auth/token", which means that clients can obtain an access token by sending a POST request to the
+# "/auth/token" endpoint with their username and password.
+# The extracted access token can then be used to authenticate subsequent requests to protected endpoints.
+# For example, if a client wants to access a protected endpoint that requires authentication, they can include the access token in the
+# Authorization header of their HTTP request, and the server will verify the token to ensure that the client is authorized to access
+# the requested resource.
+oauth2_bearer = OAuth2PasswordBearer(tokenUrl="auth/token")
 
 
 class CreateUserRequest(BaseModel):
@@ -88,7 +102,21 @@ def create_access_token(username: str, user_id: int, expires_delta: timedelta):
     return jwt.encode(encode, SECREY_KEY, algorithm=ALGORITH)
 
 
-@router.post("/auth", status_code=status.HTTP_201_CREATED)
+async def get_current_user(token: Annotated[str, Depends(oauth2_bearer)]):
+    try:
+        payload = jwt.decode(token, SECREY_KEY, algorithms=[ALGORITH])
+        username: str = payload.get("sub")
+        user_id: str = payload.get("id")
+
+        if username is None or user_id is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate user")
+
+        return {"username": username, "id": user_id}
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate user")
+
+
+@router.post("/", status_code=status.HTTP_201_CREATED)
 async def create_user(db: db_dependency, create_user_request: CreateUserRequest):
     create_user_model = Users(
         username=create_user_request.username,
@@ -108,7 +136,7 @@ async def login_for_access_token(form_data: Annotated[OAuth2PasswordRequestForm,
     user = authenticate_user(form_data.username, form_data.password, db)
 
     if not user:
-        return "Failed Authentication"
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate user")
 
     token = create_access_token(user.username, user.id, timedelta(minutes=30))
     
